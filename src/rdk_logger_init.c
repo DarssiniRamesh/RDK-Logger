@@ -34,15 +34,23 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <time.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include "rdk_logger.h"
 #include "rdk_error.h"
 #include "rdk_debug_priv.h"
 #include "rdk_dynamic_logger.h"
 #include "rdk_utils.h"
+#include <log4c.h>
 
 #define BUF_LEN 256
 static int isLogInited = 0;
+
+//mutex
+static pthread_mutex_t g_rdk_logger_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 /**
  * @brief Initialize the logger. Sets up the environment variable storage by parsing
  * debug configuration file then Initialize the debug support to the underlying platform.
@@ -57,7 +65,7 @@ static int isLogInited = 0;
 rdk_Error rdk_logger_init(const char* debugConfigFile)
 {
     rdk_Error ret;
-
+    pthread_mutex_lock(&g_rdk_logger_init_mutex);
     if (0 == isLogInited)
     {
         if (NULL == debugConfigFile)
@@ -70,6 +78,7 @@ rdk_Error rdk_logger_init(const char* debugConfigFile)
         if ( RDK_SUCCESS != ret)
         {
             printf("%s:%d Adding debug config file %s failed\n", __FUNCTION__, __LINE__, debugConfigFile);
+            pthread_mutex_unlock(&g_rdk_logger_init_mutex);
             return ret;
         }
         /* Perform Logger Internal Init */
@@ -77,6 +86,8 @@ rdk_Error rdk_logger_init(const char* debugConfigFile)
 
         /* Perform Dynamin Logger Internal Init */
         rdk_dyn_log_init();
+
+        pthread_mutex_unlock(&g_rdk_logger_init_mutex);
 
         /**
          * Requests not to send SIGPIPE on errors on stream oriented
@@ -100,6 +111,7 @@ rdk_Error rdk_logger_ext_init(const rdk_logger_ext_config_t* config)
     return ret;
  }
 
+ extern atomic_int g_rdk_vlog_active;
 /**
  * @brief Cleanup the logger instantiation.
  *
@@ -109,9 +121,33 @@ rdk_Error rdk_logger_deinit()
 {
     if(isLogInited)
     {
+        isLogInited = 0;
         rdk_dyn_log_deinit();
         rdk_logger_release_config();
-        //isLogInited = 0;
+
+        // Wait for in-flight logging calls to complete
+        const int max_wait_ms = 1000;   // 1 seconds timeout
+        int waited_ms = 0;
+
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 1000000L;  // 1 ms
+
+        while (g_rdk_vlog_active > 0 && waited_ms < max_wait_ms)
+        {
+            if (nanosleep(&ts, &ts) == -1 && errno != EINTR)
+            {
+                printf("rdk_logger_deinit: %s:%d Unexpected error, break the wait loop\n", __func__, __LINE__);
+                break;  // unexpected error
+            }
+            waited_ms++;
+        }
+
+        if (g_rdk_vlog_active > 0)
+        {
+            printf("%s:%d WARNING: rdk_logger_deinit timeout, %d log calls still active\n", __func__, __LINE__, g_rdk_vlog_active);
+        }
+        log4c_fini();
     }
 
     return RDK_SUCCESS;
