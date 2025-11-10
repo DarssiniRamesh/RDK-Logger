@@ -36,6 +36,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <ctype.h>
 #include <limits.h>
 #include <unistd.h>
@@ -70,6 +71,9 @@
 log4c_category_t* gRootCat = NULL;
 int gRootPriority = 0;
 extern int global_count;
+atomic_int g_rdk_vlog_active = 0;
+
+static pthread_mutex_t g_log4c_cat_get_mutex = PTHREAD_MUTEX_INITIALIZER; //mutex
 
 static int rdk_logLevel_to_log4c_priority(int level) {
      switch (level) {
@@ -366,6 +370,9 @@ void rdk_dbg_priv_log_msg(rdk_LogLevel level, const char *module_name, const cha
 
     /* Handling process request here. This is not a blocking call and it shall return immediately */
     rdk_dyn_log_process_pending_request();
+
+    pthread_mutex_lock(&g_log4c_cat_get_mutex);
+
     cat = log4c_category_get(module_name);
     prio = log4c_category_get_priority(cat);
     if (cat && prio == LOG4C_PRIORITY_NOTSET && gRootCat) {
@@ -380,41 +387,33 @@ void rdk_dbg_priv_log_msg(rdk_LogLevel level, const char *module_name, const cha
 
     if(!cat)
     {
+
+        pthread_mutex_unlock(&g_log4c_cat_get_mutex);
         return;
     }
+
+    pthread_mutex_unlock(&g_log4c_cat_get_mutex);
 
     if (!IS_LOGGING_ENABLED_FOR_LEVEL(module_name, level))
     {
         return;
     }
 
-    switch (level)
-    {
-        case RDK_LOG_FATAL:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_FATAL, format, args);
-            break;
-        case RDK_LOG_ERROR:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_ERROR, format, args);
-            break;
-        case RDK_LOG_WARN:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_WARN, format, args);
-            break;
-        case RDK_LOG_NOTICE:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_NOTICE, format, args);
-            break;
-        case RDK_LOG_INFO:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_INFO, format, args);
-            break;
-        case RDK_LOG_DEBUG:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_DEBUG, format, args);
-            break;
-        case RDK_LOG_TRACE:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_TRACE, format, args);
-            break;
-        default:
-            log4c_category_vlog(cat, LOG4C_PRIORITY_DEBUG, format, args);
-            break;
+    int log4c_priority;
+    switch (level) {
+        case RDK_LOG_FATAL:   log4c_priority = LOG4C_PRIORITY_FATAL;   break;
+        case RDK_LOG_ERROR:   log4c_priority = LOG4C_PRIORITY_ERROR;   break;
+        case RDK_LOG_WARN:    log4c_priority = LOG4C_PRIORITY_WARN;    break;
+        case RDK_LOG_NOTICE:  log4c_priority = LOG4C_PRIORITY_NOTICE;  break;
+        case RDK_LOG_INFO:    log4c_priority = LOG4C_PRIORITY_INFO;    break;
+        case RDK_LOG_DEBUG:   log4c_priority = LOG4C_PRIORITY_DEBUG;   break;
+        case RDK_LOG_TRACE:   log4c_priority = LOG4C_PRIORITY_TRACE;   break;
+        default:              log4c_priority = LOG4C_PRIORITY_DEBUG;   break;
     }
+
+    g_rdk_vlog_active++;
+    log4c_category_vlog(cat, log4c_priority, format, args);
+    g_rdk_vlog_active--;
 }
 
 
